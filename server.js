@@ -41,6 +41,13 @@ app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 
+// تشخيص مؤقت: يطبع كل طلب (حتى preflight) على مسار الملفات + قيمة CORS_ORIGINS
+console.log('[cors] CORS_ORIGINS =', process.env.CORS_ORIGINS || '(غير مضبوط)');
+app.use((req, _res, next) => {
+  if (/\/files(\/|$)/.test(req.path)) console.log('[files-req]', req.method, 'origin=' + (req.headers.origin || '-'), req.originalUrl);
+  next();
+});
+
 app.use(cors({
   origin: process.env.CORS_ORIGINS === '*' ? '*' : (process.env.CORS_ORIGINS || '').split(','),
   methods: ['GET', 'POST', 'PUT', 'DELETE'],
