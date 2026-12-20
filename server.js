@@ -97,6 +97,7 @@ const bookRoutes = require('./routes/book');
 const stageRoutes = require('./routes/stages');
 const quoteRoutes = require('./routes/quotes');
 const auditRoutes = require('./routes/audit');
+const fileRoutes = require('./routes/files');
 
 // ══════════════════════════════════════════════════════════════
 // MOUNT ROUTES
@@ -139,6 +140,9 @@ app.use('/api/groups/:groupId/quotes', quoteRoutes);
 
 // Audit routes (nested under groups)
 app.use('/api/groups/:groupId/audit', auditRoutes);
+
+// Club book files (nested under groups) — GridFS
+app.use('/api/groups/:groupId/files', fileRoutes);
 
 // ══════════════════════════════════════════════════════════════
 // SOCKET.IO — Real-time connection for reading clubs
