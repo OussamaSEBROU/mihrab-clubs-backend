@@ -15,6 +15,7 @@ const canUpload = (m) =>
   (m.permissions && (m.permissions.manage_shared_book === true || m.permissions.manage_group_info === true));
 
 router.post('/', auth, loadMember, (req, res) => {
+  console.log(`[files] POST group=${req.params.groupId} user=${req.userId} role=${req.member.role} len=${req.headers['content-length'] || '?'}`);
   if (!canUpload(req.member)) return res.status(403).json({ error: 'FORBIDDEN' });
   if (mongoose.connection.readyState !== 1) return res.status(503).json({ error: 'DB_NOT_READY' });
   const ct = req.headers['content-type'] || '';
@@ -23,7 +24,7 @@ router.post('/', auth, loadMember, (req, res) => {
   let done = false;
   let up = null;
   let size = 0;
-  const finish = (code, body) => { if (done) return; done = true; res.status(code).json(body); };
+  const finish = (code, body) => { if (done) return; done = true; console.log(`[files] POST -> ${code}`, body && body.error ? body.error : (body && body.size) || ''); res.status(code).json(body); };
   const fail = (code, err) => { if (up) { try { up.abort(); } catch (_) {} } finish(code, { error: err }); };
 
   let bb;
@@ -43,7 +44,7 @@ router.post('/', auth, loadMember, (req, res) => {
   });
   bb.on('error', () => fail(400, 'BAD_MULTIPART'));
   bb.on('close', () => { if (!up) finish(400, { error: 'NO_FILE' }); });
-  req.on('aborted', () => { if (up && !done) { try { up.abort(); } catch (_) {} done = true; } });
+  req.on('aborted', () => { console.log('[files] client aborted after', size, 'bytes'); if (up && !done) { try { up.abort(); } catch (_) {} done = true; } });
   req.pipe(bb);
 });
 
