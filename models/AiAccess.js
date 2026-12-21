@@ -7,7 +7,10 @@ const aiAccessSchema = new mongoose.Schema({
   name: { type: String, maxlength: 80 },
   email: { type: String, maxlength: 120 },
   note: { type: String, maxlength: 300 },
-  status: { type: String, enum: ['pending', 'approved', 'rejected', 'later'], default: 'pending' },
+  status: { type: String, enum: ['pending', 'approved', 'rejected', 'later', 'suspended'], default: 'pending' },
+  emailVerified: { type: Boolean, default: false },
+  suspendedUntil: { type: Date },            // فارغ مع status=suspended يعني إيقافاً دائماً
+  suspendReason: { type: String, default: '' },
   requestedAt: { type: Date, default: Date.now },
   decidedAt: { type: Date },
   dayKey: { type: String, default: '' },
