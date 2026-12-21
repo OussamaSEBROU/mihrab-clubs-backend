@@ -105,6 +105,8 @@ const stageRoutes = require('./routes/stages');
 const quoteRoutes = require('./routes/quotes');
 const auditRoutes = require('./routes/audit');
 const fileRoutes = require('./routes/files');
+const aiRoutes = require('./routes/ai');
+app.use('/api/ai', aiRoutes);
 
 // ══════════════════════════════════════════════════════════════
 // MOUNT ROUTES
