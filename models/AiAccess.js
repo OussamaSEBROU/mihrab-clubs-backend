@@ -19,3 +19,4 @@ const aiAccessSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 module.exports = mongoose.model('AiAccess', aiAccessSchema);
+
