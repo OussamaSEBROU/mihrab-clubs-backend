@@ -264,7 +264,7 @@ const SCHEMA = {
     terms: { type: 'ARRAY', items: { type: 'OBJECT', properties: { src: { type: 'STRING' }, tgt: { type: 'STRING' } }, required: ['src', 'tgt'] } },
     keyTerms: { type: 'ARRAY', items: { type: 'OBJECT', properties: { src: { type: 'STRING' }, tgt: { type: 'STRING' } }, required: ['src', 'tgt'] } },
   },
-  required: ['translation'],
+  required: ['translation', 'keyTerms'],   // بلا إلزام يُسقط النموذج المصطلحات أحياناً
 };
 
 function buildPrompt({ title, author, page, totalPages, langName, dossier, prevTail }) {
@@ -289,12 +289,13 @@ RULES
 Return JSON only.`;
 }
 
-async function callGemini(prompt, text, image) {
+async function callGemini(prompt, text, image, { schema = SCHEMA, extra = [] } = {}) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) { const e = new Error('NO_KEY'); e.code = 'NO_KEY'; throw e; }
   const parts = [{ text: prompt }];
   if (text) parts.push({ text: `PAGE TEXT:\n${text}` });
   if (image) parts.push({ inlineData: { mimeType: 'image/jpeg', data: image } });
+  parts.push(...extra);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 45000);
   try {
@@ -302,7 +303,7 @@ async function callGemini(prompt, text, image) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
       method: 'POST', signal: ctl.signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: SCHEMA, maxOutputTokens: 6000 } }),
+      body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: 6000 } }),
     });
     if (r.status === 429 || r.status === 503) { const e = new Error('UPSTREAM_BUSY'); e.code = 'BUSY'; throw e; }
     if (!r.ok) { const t = await r.text(); console.log('[ai] gemini', r.status, t.slice(0, 300)); const e = new Error('UPSTREAM'); e.code = 'UPSTREAM'; throw e; }
@@ -399,5 +400,45 @@ router.post('/translate', auth, async (req, res) => {
   }
 });
 
-module.exports = router;
+// ── إبراز تحديدات القارئ: نعيد المقابل الحرفي لكل مقطع أصلي داخل الترجمة (لا يُخصم من حصة المستخدم) ──
+const LOCATE_SCHEMA = { type: 'OBJECT', properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: { i: { type: 'INTEGER' }, tgt: { type: 'STRING' } }, required: ['i', 'tgt'] } } }, required: ['items'] };
+const LOCATE_DAILY = num(process.env.AI_LOCATE_DAILY, 30);
+const located = new Map();   // userId → { day, n }
 
+router.post('/locate', auth, async (req, res) => {
+  try {
+    let acc = await AiAccess.findOne({ userId: req.userId });
+    if (acc) acc = await refreshSuspension(acc);
+    if (!acc || acc.status !== 'approved') return res.status(403).json({ error: 'NOT_APPROVED' });
+    const b = req.body || {};
+    const translation = typeof b.translation === 'string' ? b.translation.slice(0, 14000) : '';
+    const sources = (Array.isArray(b.sources) ? b.sources : []).slice(0, 8);
+    if (!translation || !sources.length) return res.json({ items: [] });
+
+    const day = dayKey();
+    const u = located.get(String(req.userId));
+    const n = u && u.day === day ? u.n : 0;
+    const g = await AiUsage.findById(day).lean();
+    if (n >= LOCATE_DAILY || (g ? g.count : 0) >= GLOBAL_DAILY || !rpmOk()) return res.status(429).json({ error: 'BUSY' });
+    located.set(String(req.userId), { day, n: n + 1 });
+
+    const extra = [];
+    sources.forEach((s, i) => {
+      if (typeof s.text === 'string' && s.text) extra.push({ text: `PASSAGE ${i} (original language): ${s.text.slice(0, 500)}` });
+      else if (typeof s.image === 'string' && s.image.length < 250000) extra.push({ text: `PASSAGE ${i} is the text in this image:` }, { inlineData: { mimeType: 'image/jpeg', data: s.image } });
+    });
+    const prompt = `The reader marked some passages in the original page. For each PASSAGE, copy from the ${LANGS[b.lang] || 'target language'} TRANSLATION below the exact contiguous substring that renders it, character for character. Use the passage number as "i". Skip a passage that has no match. Return JSON only.\nTRANSLATION:\n${translation}`;
+    const { out, usage } = await callGemini(prompt, '', '', { schema: LOCATE_SCHEMA, extra });
+    record(req.userId, 'api', usage);
+    await AiUsage.updateOne({ _id: day }, { $inc: { count: 1 } }, { upsert: true });
+    const items = (Array.isArray(out.items) ? out.items : [])
+      .map((x) => ({ i: Number(x.i), tgt: String(x.tgt || '').trim() }))
+      .filter((x) => Number.isInteger(x.i) && x.i >= 0 && x.i < sources.length && x.tgt.length > 1 && x.tgt.length <= 700 && translation.includes(x.tgt));
+    res.json({ items });
+  } catch (e) {
+    console.log('[ai] locate error', e && e.message);
+    res.status(502).json({ error: 'UPSTREAM' });
+  }
+});
+
+module.exports = router;
