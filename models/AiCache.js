@@ -43,3 +43,4 @@ module.exports = {
   AiDossier: mongoose.models.AiDossier || mongoose.model('AiDossier', dossierSchema),
   AiUsage: mongoose.models.AiUsage || mongoose.model('AiUsage', usageSchema),
 };
+
