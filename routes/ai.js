@@ -400,3 +400,4 @@ router.post('/translate', auth, async (req, res) => {
 });
 
 module.exports = router;
+
