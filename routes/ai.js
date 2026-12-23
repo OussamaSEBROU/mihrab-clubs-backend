@@ -267,7 +267,14 @@ const SCHEMA = {
   required: ['translation', 'keyTerms'],   // بلا إلزام يُسقط النموذج المصطلحات أحياناً
 };
 
-function buildPrompt({ title, author, page, totalPages, langName, dossier, prevTail }) {
+const bodyOnly = (t) => String(t).split('\n').filter((l) => !/^\s*\[\[(R|N)\]\]/.test(l)).join('\n');
+// بنية الصفحة (fmt 2): كتلة لكل سطر بوسمها
+const LAYOUT_RULES = `- LAYOUT: the page is given as one block per line. A line may start with a tag: [[R]] running head and page number, [[H]] heading, [[N]] footnote; a line without a tag is a body paragraph.
+- "translation" must contain the same blocks in the same order, one per line, each starting with the same tag. Never merge, split, drop or reorder blocks. Separate lines with a newline.
+- In [[N]] blocks keep the note number first; translate explanatory prose, but keep bibliographic references (titles, abbreviations, page and line numbers) in their original form.
+- If the page arrives as an image, identify these blocks yourself and tag them the same way.`;
+
+function buildPrompt({ title, author, page, totalPages, langName, dossier, prevTail, fmt }) {
   const d = dossier || {};
   const terms = (d.terms || []).slice(-60).map((t) => `${t.src} => ${t.tgt}`).join('\n');
   return `You are a senior specialist translator working inside a reading app. You translate ONE page of a book at a time into ${langName}, while keeping the whole book coherent.
@@ -283,7 +290,7 @@ RULES
 - Translate by meaning and context, in the established academic voice of the field; never word-for-word. Use the field's standard terms in ${langName}.
 - Keep the author's argument structure, paragraph breaks, quotations, footnote numbers and emphasis. Do not summarize, explain or add commentary inside the translation.
 - Names: transliterate consistently.
-- Ignore running headers, page numbers and scan noise unless meaningful.
+${fmt === 2 ? LAYOUT_RULES : '- Ignore running headers, page numbers and scan noise unless meaningful.'}
 - If the page is blank or has no readable text, return an empty translation.
 - Also return: "field" (short phrase), "register" (one short sentence on style/language level), "summary" (max 60 words: the book's argument up to and including this page, merging the earlier summary), "terms" (up to 8 NEW key terms: source term => chosen translation, only when useful), and "keyTerms": the 3 to 7 most central technical terms or concepts of THIS page as pairs {src: the exact term in the original language, tgt: the exact phrase as it appears VERBATIM inside your translation}. tgt must be a substring of "translation".
 Return JSON only.`;
@@ -344,7 +351,9 @@ router.post('/translate', auth, async (req, res) => {
     const image = typeof b.image === 'string' && b.image.length < 1400000 ? b.image : '';
     if (!text.trim() && !image) return res.json({ text: '', empty: true });
 
-    const ckey = `${bookKey}|${pageNo}|${lang}`;
+    const fmt = Number(b.fmt) === 2 ? 2 : 1;
+    const suffix = fmt === 2 ? '|f2' : '';
+    const ckey = `${bookKey}|${pageNo}|${lang}${suffix}`;
     const day = dayKey();
     const used = acc.dayKey === day ? acc.dayCount : 0;
     const hit = await AiPage.findOne({ key: ckey }).lean();
@@ -361,9 +370,9 @@ router.post('/translate', auth, async (req, res) => {
       job = (async () => {
         const dkey = `${bookKey}|${lang}`;
         const dossier = await AiDossier.findOne({ key: dkey }).lean();
-        const prev = pageNo > 0 ? await AiPage.findOne({ key: `${bookKey}|${pageNo - 1}|${lang}` }).lean() : null;
-        const prevTail = prev ? prev.text.slice(-500) : (typeof b.prevTail === 'string' ? b.prevTail.slice(-500) : '');
-        const { out, usage } = await callGemini(buildPrompt({ title: String(b.title || '').slice(0, 200), author: String(b.author || '').slice(0, 120), page: pageNo, totalPages: Number(b.totalPages) || 0, langName: LANGS[lang], dossier, prevTail }), text, image);
+        const prev = pageNo > 0 ? await AiPage.findOne({ key: `${bookKey}|${pageNo - 1}|${lang}${suffix}` }).lean() : null;
+        const prevTail = prev ? bodyOnly(prev.text).slice(-500) : (typeof b.prevTail === 'string' ? b.prevTail.slice(-500) : '');
+        const { out, usage } = await callGemini(buildPrompt({ title: String(b.title || '').slice(0, 200), author: String(b.author || '').slice(0, 120), page: pageNo, totalPages: Number(b.totalPages) || 0, langName: LANGS[lang], dossier, prevTail, fmt }), text, image);
         record(req.userId, 'api', usage);
         const tr = String(out.translation || '').trim();
         const marks = cleanMarks(out.keyTerms, tr);
