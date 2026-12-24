@@ -335,6 +335,26 @@ function cleanMarks(list, translation) {
   return out;
 }
 
+// ── كشف «الترجمة» التي أعادت النص الأصلي كما هو ──
+const SCRIPTS = { ar: /\p{Script=Arabic}/gu, fa: /\p{Script=Arabic}/gu, ur: /\p{Script=Arabic}/gu, ru: /\p{Script=Cyrillic}/gu, zh: /\p{Script=Han}/gu, ja: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu };
+const letters = (s) => (s.match(/\p{L}/gu) || []).length;
+const scriptRatio = (s, lang) => (s.match(SCRIPTS[lang]) || []).length / (letters(s) || 1);
+const words = (s) => String(s).toLowerCase().match(/\p{L}{4,}/gu) || [];
+// هل بقيت كتلة متن طويلة (أو المتن كله) دون ترجمة؟ الرأس والحواشي تُستثنى لأن المراجع تبقى بلغتها
+function isEcho(tr, source, lang) {
+  const blocks = bodyOnly(tr).split('\n').map((l) => l.replace(/^\s*\[\[H\]\]\s*/, '')).filter((l) => l.trim());
+  if (!blocks.length) return false;
+  const all = blocks.join(' ');
+  const src = new Set(words(source));
+  const same = (s) => {
+    if (SCRIPTS[lang]) return scriptRatio(s, lang) < 0.25;
+    const w = words(s);
+    return src.size > 0 && w.length > 0 && w.filter((x) => src.has(x)).length / w.length > 0.8;
+  };
+  return (letters(all) >= 40 && same(all)) || blocks.some((b) => letters(b) >= 150 && same(b));
+}
+const langOrder = (langName) => ({ text: `OUTPUT LANGUAGE: ${langName}. Every heading and paragraph of "translation" MUST be written in ${langName}, whatever the language of the page. Never return the page in its original language. Only proper names and bibliographic references may stay as they are.` });
+
 router.post('/translate', auth, async (req, res) => {
   try {
     let acc = await AiAccess.findOne({ userId: req.userId });
@@ -357,7 +377,9 @@ router.post('/translate', auth, async (req, res) => {
     const day = dayKey();
     const used = acc.dayKey === day ? acc.dayCount : 0;
     const hit = await AiPage.findOne({ key: ckey }).lean();
-    if (hit) { record(req.userId, 'hit'); return res.json({ text: hit.text, marks: hit.marks || [], cached: true, remaining: Math.max(0, USER_DAILY - used) }); }
+    // صفحة محفوظة قبل هذا الفحص وقد تكون بلغتها الأصلية: تُحذف وتُترجم من جديد
+    if (hit && !hit.checked && isEcho(hit.text, text, lang)) await AiPage.deleteOne({ key: ckey });
+    else if (hit) { record(req.userId, 'hit'); return res.json({ text: hit.text, marks: hit.marks || [], cached: true, remaining: Math.max(0, USER_DAILY - used) }); }
 
     if (used >= USER_DAILY) return res.status(429).json({ error: 'USER_QUOTA', remaining: 0, limit: USER_DAILY });
     const g = await AiUsage.findById(day).lean();
@@ -371,13 +393,28 @@ router.post('/translate', auth, async (req, res) => {
         const dkey = `${bookKey}|${lang}`;
         const dossier = await AiDossier.findOne({ key: dkey }).lean();
         const prev = pageNo > 0 ? await AiPage.findOne({ key: `${bookKey}|${pageNo - 1}|${lang}${suffix}` }).lean() : null;
-        const prevTail = prev ? bodyOnly(prev.text).slice(-500) : (typeof b.prevTail === 'string' ? b.prevTail.slice(-500) : '');
-        const { out, usage } = await callGemini(buildPrompt({ title: String(b.title || '').slice(0, 200), author: String(b.author || '').slice(0, 120), page: pageNo, totalPages: Number(b.totalPages) || 0, langName: LANGS[lang], dossier, prevTail, fmt }), text, image);
+        let prevTail = prev ? bodyOnly(prev.text).slice(-500) : (typeof b.prevTail === 'string' ? b.prevTail.slice(-500) : '');
+        if (SCRIPTS[lang] && prevTail && scriptRatio(prevTail, lang) < 0.25) prevTail = '';   // لا نغذّي النموذج بسياق غير مترجم
+        const prompt = buildPrompt({ title: String(b.title || '').slice(0, 200), author: String(b.author || '').slice(0, 120), page: pageNo, totalPages: Number(b.totalPages) || 0, langName: LANGS[lang], dossier, prevTail, fmt });
+        let { out, usage } = await callGemini(prompt, text, image, { extra: [langOrder(LANGS[lang])] });
         record(req.userId, 'api', usage);
-        const tr = String(out.translation || '').trim();
+        let tr = String(out.translation || '').trim();
+        if (tr && isEcho(tr, text, lang) && rpmOk()) {
+          console.log('[ai] untranslated output, retrying', lang, pageNo);
+          await AiUsage.updateOne({ _id: day }, { $inc: { count: 1 } }, { upsert: true });
+          ({ out, usage } = await callGemini(buildPrompt({ title: String(b.title || '').slice(0, 200), author: '', page: pageNo, totalPages: Number(b.totalPages) || 0, langName: LANGS[lang], dossier: null, prevTail: '', fmt }), text, image, { extra: [langOrder(LANGS[lang])] }));
+          record(req.userId, 'api', usage);
+          tr = String(out.translation || '').trim();
+        }
+        // ما زالت بالأصل: لا تُحفظ ولا تُخصم، ويظهر للقارئ زر إعادة المحاولة
+        // (اللغات اللاتينية: قد يكون الكتاب بلغة الهدف نفسها، فتُقبل)
+        if (tr && SCRIPTS[lang] && isEcho(tr, text, lang) && scriptRatio(bodyOnly(tr), lang) < 0.15) {
+          await AiUsage.updateOne({ _id: day }, { $inc: { count: 1 } }, { upsert: true });
+          const e = new Error('UNTRANSLATED'); e.code = 'UPSTREAM'; throw e;
+        }
         const marks = cleanMarks(out.keyTerms, tr);
         if (tr) {
-          await AiPage.updateOne({ key: ckey }, { $set: { text: tr, marks, createdAt: new Date() } }, { upsert: true });
+          await AiPage.updateOne({ key: ckey }, { $set: { text: tr, marks, checked: true, createdAt: new Date() } }, { upsert: true });
           const terms = [...((dossier && dossier.terms) || []), ...((out.terms || []).filter((t) => t && t.src && t.tgt)), ...marks];
           const seen = new Set(); const merged = [];
           for (const t of terms.reverse()) { if (!seen.has(t.src)) { seen.add(t.src); merged.push({ src: String(t.src).slice(0, 80), tgt: String(t.tgt).slice(0, 80) }); } }
