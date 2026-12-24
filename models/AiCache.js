@@ -5,6 +5,7 @@ const pageSchema = new mongoose.Schema({
   key: { type: String, required: true, unique: true },   // bookKey|page|lang
   text: { type: String, required: true },
   marks: [{ _id: false, tgt: String, src: String }],   // المصطلحات المحورية: المترجَم + الأصل
+  checked: Boolean,   // فُحصت أنها مترجمة فعلاً
   createdAt: { type: Date, default: Date.now, expires: 60 * 86400 },
 });
 const dossierSchema = new mongoose.Schema({
@@ -43,4 +44,3 @@ module.exports = {
   AiDossier: mongoose.models.AiDossier || mongoose.model('AiDossier', dossierSchema),
   AiUsage: mongoose.models.AiUsage || mongoose.model('AiUsage', usageSchema),
 };
-
